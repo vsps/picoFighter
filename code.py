@@ -97,11 +97,15 @@ while True:
             pressed[i] = True
             ripples.append(Ripple(i, random_color()))
             try:
-                sock.sendto(osc_message("/picofighter/button", i), (OSC_HOST, OSC_PORT))
+                sock.sendto(osc_message("/picofighter/button", i, 1), (OSC_HOST, OSC_PORT))
             except Exception:
                 pass
-        elif btn.value:
+        elif btn.value and pressed[i]:
             pressed[i] = False
+            try:
+                sock.sendto(osc_message("/picofighter/button", i, 0), (OSC_HOST, OSC_PORT))
+            except Exception:
+                pass
 
     for r in ripples:
         r.update()
