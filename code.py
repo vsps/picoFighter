@@ -3,6 +3,13 @@ import neopixel
 import digitalio
 import time
 import random
+import struct
+import wifi
+import socketpool
+import os
+
+OSC_HOST = os.getenv("OSC_HOST")
+OSC_PORT = int(os.getenv("OSC_PORT", 9000))
 
 pixels = neopixel.NeoPixel(board.GP0, 16, brightness=0.3, auto_write=False)
 
@@ -16,6 +23,24 @@ for pin in [board.GP1, board.GP2, board.GP3, board.GP4, board.GP5,
     btn.pull = digitalio.Pull.UP
     buttons.append(btn)
 
+wifi.radio.connect(os.getenv("CIRCUITPY_WIFI_SSID"), os.getenv("CIRCUITPY_WIFI_PASSWORD"))
+pool = socketpool.SocketPool(wifi.radio)
+sock = pool.socket(pool.AF_INET, pool.SOCK_DGRAM)
+
+def osc_message(address, *args):
+    def pad4(b):
+        return b + b'\x00' * ((4 - len(b) % 4) % 4)
+    tag = ','
+    arg_bytes = b''
+    for a in args:
+        if isinstance(a, int):
+            tag += 'i'
+            arg_bytes += struct.pack('>i', a)
+        elif isinstance(a, float):
+            tag += 'f'
+            arg_bytes += struct.pack('>f', a)
+    return pad4(address.encode() + b'\x00') + pad4(tag.encode() + b'\x00') + arg_bytes
+
 def random_color():
     return (random.randint(50, 255), random.randint(50, 255), random.randint(50, 255))
 
@@ -26,7 +51,7 @@ class Ripple:
         self.step = 0
         self.max_steps = 16
         self.last_update = time.monotonic()
-        self.interval = 0.03
+        self.interval = 0.045
         self.done = False
 
     def update(self):
@@ -67,20 +92,21 @@ pixels.fill((0, 0, 0))
 pixels.show()
 
 while True:
-    # check buttons
     for i, btn in enumerate(buttons):
         if not btn.value and not pressed[i]:
             pressed[i] = True
             ripples.append(Ripple(i, random_color()))
+            try:
+                sock.sendto(osc_message("/picofighter/button", i), (OSC_HOST, OSC_PORT))
+            except Exception:
+                pass
         elif btn.value:
             pressed[i] = False
 
-    # update ripples
     for r in ripples:
         r.update()
     ripples = [r for r in ripples if not r.done]
 
-    # render all ripples onto blank canvas, clamp to 255
     canvas = [(0, 0, 0)] * 16
     for r in ripples:
         r.render(canvas)
