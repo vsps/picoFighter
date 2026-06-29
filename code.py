@@ -189,8 +189,14 @@ def make_effect(origin):
 
 def led_position(i):
     row = i // 4
-    col = i % 4 if row % 2 == 1 else 3 - (i % 4)
+    col = i % 4 if row % 2 == 0 else 3 - (i % 4)
     return (col, row)
+
+def button_to_led(b):
+    # GP switch wiring runs each row in the opposite direction to the LED wiring.
+    row = b // 4
+    col = 3 - (b % 4)
+    return row * 4 + col
 
 ripples = []
 pressed = [False] * 16
@@ -202,7 +208,7 @@ while True:
     for i, btn in enumerate(buttons):
         if not btn.value and not pressed[i]:
             pressed[i] = True
-            ripples.append(make_effect(i))
+            ripples.append(make_effect(button_to_led(i)))
             try:
                 sock.sendto(osc_message("/picofighter/button", i, 1), (OSC_HOST, OSC_PORT))
             except Exception:
