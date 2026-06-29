@@ -41,17 +41,40 @@ def osc_message(address, *args):
             arg_bytes += struct.pack('>f', a)
     return pad4(address.encode() + b'\x00') + pad4(tag.encode() + b'\x00') + arg_bytes
 
-def random_color():
-    return (random.randint(50, 255), random.randint(50, 255), random.randint(50, 255))
+def hsv_to_rgb(h, v):
+    i = int(h * 6.0)
+    f = h * 6.0 - i
+    q = v * (1.0 - f)
+    t = v * f
+    i = i % 6
+    if i == 0:
+        r, g, b = v, t, 0.0
+    elif i == 1:
+        r, g, b = q, v, 0.0
+    elif i == 2:
+        r, g, b = 0.0, v, t
+    elif i == 3:
+        r, g, b = 0.0, q, v
+    elif i == 4:
+        r, g, b = t, 0.0, v
+    else:
+        r, g, b = v, 0.0, q
+    return (int(r * 255), int(g * 255), int(b * 255))
 
-class Ripple:
-    def __init__(self, origin, color):
+def random_color(v_min, v_max):
+    return hsv_to_rgb(random.random(), random.uniform(v_min, v_max))
+
+RIPPLE_INTERVAL = 0.0675  # 50% slower than the original 0.045
+
+class Effect:
+    def __init__(self, origin, color, max_steps, fade_steps):
         self.origin = origin
         self.color = color
         self.step = 0
-        self.max_steps = 16
+        self.max_steps = max_steps
+        self.fade_steps = fade_steps
         self.last_update = time.monotonic()
-        self.interval = 0.045
+        self.interval = RIPPLE_INTERVAL
         self.done = False
 
     def update(self):
@@ -60,29 +83,113 @@ class Ripple:
             return
         self.last_update = now
         self.step += 1
-        if self.step > self.max_steps + 8:
+        if self.step > self.max_steps + self.fade_steps:
             self.done = True
 
+    def add(self, canvas, i, fade):
+        r, g, b = self.color
+        canvas[i] = (
+            canvas[i][0] + int(r * fade),
+            canvas[i][1] + int(g * fade),
+            canvas[i][2] + int(b * fade),
+        )
+
+class DiamondRipple(Effect):
+    def __init__(self, origin, color):
+        super().__init__(origin, color, max_steps=16, fade_steps=8)
+
     def render(self, canvas):
-        origin_pos = led_position(self.origin)
+        ox, oy = led_position(self.origin)
         for i in range(16):
-            pos = led_position(i)
-            dist = abs(pos[0] - origin_pos[0]) + abs(pos[1] - origin_pos[1])
+            x, y = led_position(i)
+            dist = abs(x - ox) + abs(y - oy)
             if dist == self.step:
-                r, g, b = self.color
-                canvas[i] = (canvas[i][0] + r, canvas[i][1] + g, canvas[i][2] + b)
+                self.add(canvas, i, 1.0)
             elif dist < self.step:
                 fade = max(0.0, 1.0 - (self.step - dist) / 4.0)
-                r, g, b = self.color
-                canvas[i] = (
-                    canvas[i][0] + int(r * fade),
-                    canvas[i][1] + int(g * fade),
-                    canvas[i][2] + int(b * fade)
-                )
+                self.add(canvas, i, fade)
+
+class CrossRipple(Effect):
+    def __init__(self, origin, color):
+        super().__init__(origin, color, max_steps=4, fade_steps=8)
+
+    def render(self, canvas):
+        ox, oy = led_position(self.origin)
+        for i in range(16):
+            x, y = led_position(i)
+            if x != ox and y != oy:
+                continue
+            dist = abs(x - ox) + abs(y - oy)
+            if dist == self.step:
+                self.add(canvas, i, 1.0)
+            elif dist < self.step:
+                fade = max(0.0, 1.0 - (self.step - dist) / 4.0)
+                self.add(canvas, i, fade)
+
+class RandomSparkleRipple(Effect):
+    def __init__(self, origin, color):
+        super().__init__(origin, color, max_steps=16, fade_steps=8)
+        self.active = [random.random() < 0.5 for _ in range(16)]
+
+    def render(self, canvas):
+        ox, oy = led_position(self.origin)
+        for i in range(16):
+            if not self.active[i]:
+                continue
+            x, y = led_position(i)
+            dist = abs(x - ox) + abs(y - oy)
+            if dist == self.step:
+                self.add(canvas, i, 1.0)
+            elif dist < self.step:
+                fade = max(0.0, 1.0 - (self.step - dist) / 4.0)
+                self.add(canvas, i, fade)
+
+class SnakeChaseRipple(Effect):
+    TRAIL = 3
+
+    def __init__(self, origin, color):
+        super().__init__(origin, color, max_steps=16, fade_steps=self.TRAIL)
+
+    def render(self, canvas):
+        for back in range(self.TRAIL + 1):
+            s = self.step - back
+            if s < 0 or s > 15:
+                continue
+            i = (self.origin + s) % 16
+            fade = 1.0 if back == 0 else max(0.0, 1.0 - back / float(self.TRAIL))
+            self.add(canvas, i, fade)
+
+class SolidFlash(Effect):
+    HOLD = 4
+
+    def __init__(self, origin, color):
+        super().__init__(origin, color, max_steps=self.HOLD, fade_steps=8)
+
+    def render(self, canvas):
+        if self.step <= self.max_steps:
+            fade = 1.0
+        else:
+            fade = max(0.0, 1.0 - (self.step - self.max_steps) / float(self.fade_steps))
+        self.add(canvas, self.origin, fade)
+
+def make_effect(origin):
+    roll = random.random()
+    if roll < 0.5:
+        return SolidFlash(origin, random_color(0.5, 0.8))
+    choice = random.randint(0, 3)
+    color = random_color(0.8, 1.0)
+    if choice == 0:
+        return DiamondRipple(origin, color)
+    elif choice == 1:
+        return CrossRipple(origin, color)
+    elif choice == 2:
+        return RandomSparkleRipple(origin, color)
+    else:
+        return SnakeChaseRipple(origin, color)
 
 def led_position(i):
     row = i // 4
-    col = i % 4 if row % 2 == 0 else 3 - (i % 4)
+    col = i % 4 if row % 2 == 1 else 3 - (i % 4)
     return (col, row)
 
 ripples = []
@@ -95,7 +202,7 @@ while True:
     for i, btn in enumerate(buttons):
         if not btn.value and not pressed[i]:
             pressed[i] = True
-            ripples.append(Ripple(i, random_color()))
+            ripples.append(make_effect(i))
             try:
                 sock.sendto(osc_message("/picofighter/button", i, 1), (OSC_HOST, OSC_PORT))
             except Exception:
