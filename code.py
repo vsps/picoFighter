@@ -6,26 +6,54 @@ import random
 import struct
 import wifi
 import socketpool
+import alarm
 import os
 
 OSC_HOST = os.getenv("OSC_HOST")
 OSC_PORT = int(os.getenv("OSC_PORT", 9000))
+IDLE_TIMEOUT = 60  # seconds without presses/effects before light sleep
 
 pixels = neopixel.NeoPixel(board.GP0, 16, brightness=0.3, auto_write=False)
 
-buttons = []
-for pin in [board.GP1, board.GP2, board.GP3, board.GP4, board.GP5,
-            board.GP6, board.GP7, board.GP8, board.GP9, board.GP10,
-            board.GP11, board.GP12, board.GP13, board.GP14, board.GP15,
-            board.GP16]:
-    btn = digitalio.DigitalInOut(pin)
-    btn.direction = digitalio.Direction.INPUT
-    btn.pull = digitalio.Pull.UP
-    buttons.append(btn)
+BUTTON_PINS = [board.GP1, board.GP2, board.GP3, board.GP4, board.GP5,
+               board.GP6, board.GP7, board.GP8, board.GP9, board.GP10,
+               board.GP11, board.GP12, board.GP13, board.GP14, board.GP15,
+               board.GP16]
 
-wifi.radio.connect(os.getenv("CIRCUITPY_WIFI_SSID"), os.getenv("CIRCUITPY_WIFI_PASSWORD"))
-pool = socketpool.SocketPool(wifi.radio)
-sock = pool.socket(pool.AF_INET, pool.SOCK_DGRAM)
+def init_buttons():
+    btns = []
+    for pin in BUTTON_PINS:
+        btn = digitalio.DigitalInOut(pin)
+        btn.direction = digitalio.Direction.INPUT
+        btn.pull = digitalio.Pull.UP
+        btns.append(btn)
+    return btns
+
+buttons = init_buttons()
+
+pool = None
+sock = None
+
+def wifi_connect():
+    global pool, sock
+    try:
+        wifi.radio.enabled = True
+        wifi.radio.connect(os.getenv("CIRCUITPY_WIFI_SSID"),
+                           os.getenv("CIRCUITPY_WIFI_PASSWORD"))
+        pool = socketpool.SocketPool(wifi.radio)
+        sock = pool.socket(pool.AF_INET, pool.SOCK_DGRAM)
+    except Exception:
+        sock = None
+
+def osc_send(*args):
+    if sock is None:
+        return
+    try:
+        sock.sendto(osc_message("/picofighter/button", *args), (OSC_HOST, OSC_PORT))
+    except Exception:
+        pass
+
+wifi_connect()
 
 def osc_message(address, *args):
     def pad4(b):
@@ -198,8 +226,40 @@ def button_to_led(b):
     col = 3 - (b % 4)
     return row * 4 + col
 
+def idle_sleep():
+    # LEDs off, radio off, release button pins, then light-sleep until any
+    # button pulls its pin low. NeoPixel quiescent draw (~1mA/px) remains --
+    # that part needs a hardware switch.
+    global buttons, sock
+    pixels.fill((0, 0, 0))
+    pixels.show()
+    if sock is not None:
+        try:
+            sock.close()
+        except Exception:
+            pass
+        sock = None
+    wifi.radio.enabled = False
+    for btn in buttons:
+        btn.deinit()
+    try:
+        alarms = [alarm.pin.PinAlarm(pin, value=False, pull=True)
+                  for pin in BUTTON_PINS]
+        alarm.light_sleep_until_alarms(*alarms)
+    except Exception:
+        # PinAlarm unavailable: fall back to slow polling with radio off
+        buttons = init_buttons()
+        while all(btn.value for btn in buttons):
+            time.sleep(0.05)
+        for btn in buttons:
+            btn.deinit()
+    buttons = init_buttons()
+    wifi_connect()
+
 ripples = []
 pressed = [False] * 16
+prev_frame = None
+last_activity = time.monotonic()
 
 pixels.fill((0, 0, 0))
 pixels.show()
@@ -208,17 +268,12 @@ while True:
     for i, btn in enumerate(buttons):
         if not btn.value and not pressed[i]:
             pressed[i] = True
+            last_activity = time.monotonic()
             ripples.append(make_effect(button_to_led(i)))
-            try:
-                sock.sendto(osc_message("/picofighter/button", i, 1), (OSC_HOST, OSC_PORT))
-            except Exception:
-                pass
+            osc_send(i, 1)
         elif btn.value and pressed[i]:
             pressed[i] = False
-            try:
-                sock.sendto(osc_message("/picofighter/button", i, 0), (OSC_HOST, OSC_PORT))
-            except Exception:
-                pass
+            osc_send(i, 0)
 
     for r in ripples:
         r.update()
@@ -227,8 +282,20 @@ while True:
     canvas = [(0, 0, 0)] * 16
     for r in ripples:
         r.render(canvas)
-    for i in range(16):
-        pixels[i] = (min(255, canvas[i][0]),
-                     min(255, canvas[i][1]),
-                     min(255, canvas[i][2]))
-    pixels.show()
+    frame = [(min(255, c[0]), min(255, c[1]), min(255, c[2])) for c in canvas]
+    if frame != prev_frame:
+        for i in range(16):
+            pixels[i] = frame[i]
+        pixels.show()
+        prev_frame = frame
+
+    if ripples:
+        last_activity = time.monotonic()
+    elif not any(pressed) and time.monotonic() - last_activity > IDLE_TIMEOUT:
+        idle_sleep()
+        pressed = [False] * 16
+        prev_frame = None
+        last_activity = time.monotonic()
+        continue
+
+    time.sleep(0.01)
