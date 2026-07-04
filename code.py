@@ -6,8 +6,12 @@ import random
 import struct
 import wifi
 import socketpool
-import alarm
 import os
+
+try:
+    import alarm  # not in all builds (missing on Pico 2 W CP 10.2.1)
+except ImportError:
+    alarm = None
 
 OSC_HOST = os.getenv("OSC_HOST")
 OSC_PORT = int(os.getenv("OSC_PORT", 9000))
@@ -241,20 +245,22 @@ def idle_sleep():
             pass
         sock = None
     wifi.radio.enabled = False
-    for btn in buttons:
-        btn.deinit()
-    try:
-        alarms = [alarm.pin.PinAlarm(pin, value=False, pull=True)
-                  for pin in BUTTON_PINS]
-        alarm.light_sleep_until_alarms(*alarms)
-    except Exception:
-        # PinAlarm unavailable: fall back to slow polling with radio off
-        buttons = init_buttons()
-        while all(btn.value for btn in buttons):
-            time.sleep(0.05)
+    slept = False
+    if alarm is not None:
         for btn in buttons:
             btn.deinit()
-    buttons = init_buttons()
+        try:
+            alarms = [alarm.pin.PinAlarm(pin, value=False, pull=True)
+                      for pin in BUTTON_PINS]
+            alarm.light_sleep_until_alarms(*alarms)
+            slept = True
+        except Exception:
+            pass
+        buttons = init_buttons()
+    if not slept:
+        # no alarm support: slow-poll with radio off
+        while all(btn.value for btn in buttons):
+            time.sleep(0.05)
     wifi_connect()
 
 ripples = []
