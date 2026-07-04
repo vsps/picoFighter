@@ -158,6 +158,7 @@ class RandomSparkleRipple(Effect):
     def __init__(self, origin, color):
         super().__init__(origin, color, max_steps=16, fade_steps=8)
         self.active = [random.random() < 0.5 for _ in range(16)]
+        self.active[origin] = True  # pressed button always lights
 
     def render(self, canvas):
         ox, oy = led_position(self.origin)
